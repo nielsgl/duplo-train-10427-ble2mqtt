@@ -69,9 +69,35 @@ class BlueZ(service.Object):
     def StopDiscovery(self):
         calls.append("stop scan")
 
-    @service.method(DEVICE_IF)
-    def Pair(self):
+    @service.method("org.bluez.AgentManager1", in_signature="os", sender_keyword="sender")
+    def RegisterAgent(self, path, capability, sender):
+        calls.append("register")
+        if self._object_path != "/org/bluez" or capability != "NoInputNoOutput" or agent:
+            raise ValueError("Unexpected agent")
+        if failure == "registration":
+            raise dbus.exceptions.DBusException("Denied", name="org.bluez.Error.NotAuthorized")
+        agent.update(path=path, sender=sender)
+
+    @service.method("org.bluez.AgentManager1", in_signature="o", sender_keyword="sender")
+    def UnregisterAgent(self, path, sender):
+        if agent != dict(path=path, sender=sender):
+            raise ValueError("Unexpected agent")
+        agent.clear()
+        calls.append("unregister")
+
+    @service.method(DEVICE_IF, sender_keyword="sender")
+    def Pair(self, sender):
         calls.append("pair")
+        if agent.get("sender") != sender:
+            raise ValueError("Missing pairing agent")
+        proxy = self.connection.get_object(sender, agent["path"], introspect=False)
+        handler = dbus.Interface(proxy, "org.bluez.Agent1")
+        if failure == "passkey":
+            handler.RequestConfirmation(dbus.ObjectPath(TRAIN), dbus.UInt32(123456), timeout=3)
+        else:
+            target = OTHER if failure == "wrong_device" else self._object_path
+            handler.RequestAuthorization(dbus.ObjectPath(target), timeout=3)
+        calls.append("authorized")
         if failure == "pair":
             raise dbus.exceptions.DBusException("Rejected", name="org.bluez.Error.AuthenticationRejected")
         if failure != "unconfirmed":
@@ -118,9 +144,11 @@ objects = {
     CHAR: {CHAR_IF: dict(UUID="00001624" + SUFFIX,
                          Flags=dbus.Array(["notify", "write-without-response"], signature="s"))},
 }
+agent = {}
 calls = []
 missed_scans = set()
 SCAN = ["scan", "stop scan"]
+PAIR = ["connect", "register", "pair", "authorized", "unregister"]
 
 
 class ProbeTest(unittest.TestCase):
@@ -131,6 +159,7 @@ class ProbeTest(unittest.TestCase):
         device["RSSI"] = dbus.Int16(-55)
         device["ManufacturerData"] = dbus.Dictionary(
             {dbus.UInt16(919): dbus.ByteArray([0, 0x21, 2, 255, 1, 0])}, signature="qv")
+        agent.clear()
         calls.clear()
         missed_scans.clear()
 
@@ -161,6 +190,7 @@ class ProbeTest(unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill()
             self.assertEqual(proc.returncode, 0, output)
+            self.assertFalse(agent, output)
             return output
 
     def test_unpaired_notification_failure(self):
@@ -181,7 +211,7 @@ class ProbeTest(unittest.TestCase):
         output = self.probe(target="", command="pair_nearby", nearby=True)
         self.assertIn("Starting Scan", output)
         self.assertIn("PASS train battery=82%", output)
-        self.assertEqual(calls, SCAN * 2 + ["connect", "pair", "notify", BATTERY,
+        self.assertEqual(calls, SCAN * 2 + PAIR + ["notify", BATTERY,
                                             "stop notify", "disconnect"])
 
     def test_nearby_rejects_weak_signal(self):
@@ -213,7 +243,7 @@ class ProbeTest(unittest.TestCase):
         self.assertIn("PAIR paired=true bonded=true", output)
         self.assertEqual(output.count("PASS train battery=82%"), 2, output)
         cleanup = ["stop notify", "disconnect"]
-        self.assertEqual(calls, SCAN + ["pair", "notify", BATTERY] + cleanup
+        self.assertEqual(calls, SCAN + PAIR + ["notify", BATTERY] + cleanup
                          + SCAN * 2 + ["connect", "notify", BATTERY, GREEN] + cleanup)
 
     def test_existing_connection_untouched(self):
@@ -231,17 +261,35 @@ class ProbeTest(unittest.TestCase):
         self.assertIn("No matching train", self.probe(pair=True, target="11:22:33:44:55:66"))
         self.assertEqual(calls, SCAN)
 
+    def test_no_pair_if_registration_denied(self):
+        global failure
+        failure = "registration"
+        self.assertIn("Cannot register temporary", self.probe(pair=True))
+        self.assertEqual(calls, SCAN + ["connect", "register", "disconnect"])
+
+    def test_agent_rejects_another_device(self):
+        global failure
+        failure = "wrong_device"
+        self.assertIn("PAIR rejected", self.probe(target="", command="pair_nearby", nearby=True))
+        self.assertEqual(calls, SCAN * 2 + ["connect", "register", "pair", "unregister", "disconnect"])
+
+    def test_agent_rejects_numeric_comparison(self):
+        global failure
+        failure = "passkey"
+        self.assertIn("PAIR rejected", self.probe(pair=True))
+        self.assertEqual(calls, SCAN + ["connect", "register", "pair", "unregister", "disconnect"])
+
     def test_pair_rejected(self):
         global failure
         failure = "pair"
         self.assertIn("BlueZ pairing failed", self.probe(pair=True))
-        self.assertEqual(calls, SCAN + ["pair", "disconnect"])
+        self.assertEqual(calls, SCAN + PAIR + ["disconnect"])
 
     def test_pair_needs_confirmation(self):
         global failure
         failure = "unconfirmed"
         self.assertIn("Pairing not confirmed", self.probe(pair=True))
-        self.assertEqual(calls, SCAN + ["pair", "disconnect"])
+        self.assertEqual(calls, SCAN + PAIR + ["disconnect"])
 
     def test_invalid_battery_blocks_green(self):
         global failure
@@ -257,7 +305,7 @@ class ProbeTest(unittest.TestCase):
 if __name__ == "__main__":
     DBusGMainLoop(set_as_default=True)
     name = service.BusName("org.bluez", bus=dbus.SessionBus(), do_not_queue=True)
-    exports = {path: BlueZ(name, path) for path in ["/", OTHER, *objects]}
+    exports = {path: BlueZ(name, path) for path in ["/", "/org/bluez", OTHER, *objects]}
     loop = GLib.MainLoop()
     threading.Thread(target=loop.run, daemon=True).start()
     try:

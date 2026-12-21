@@ -1,3 +1,5 @@
+mod pairing;
+
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -94,7 +96,7 @@ pub async fn run(options: &Options, command: Command) -> Result<()> {
     );
     println!("Connecting to {}", train.mac_address);
     let result = timeout(
-        Duration::from_secs(if nearby { 85 } else { 45 }),
+        Duration::from_secs(if options.pair || nearby { 85 } else { 45 }),
         exchange(&session, &current, options.pair || nearby, command),
     )
     .await;
@@ -176,7 +178,7 @@ async fn exchange(
     let id = &train.id;
     let nearby = command == Command::PairNearby;
     let mut state = train.clone();
-    if nearby {
+    if pair {
         // Separate link and service discovery errors from a pairing timeout.
         println!("LINK connecting before pairing");
         session
@@ -196,9 +198,7 @@ async fn exchange(
     }
     if pair && !state.paired {
         println!("PAIR requesting explicit pairing for {}", train.mac_address);
-        let pairing = session
-            .pair_with_timeout(id, Duration::from_secs(if nearby { 45 } else { 20 }))
-            .await;
+        let pairing = pairing::pair(id, Duration::from_secs(if nearby { 45 } else { 20 })).await;
         if let Ok(status) = session.get_device_info(id).await {
             println!(
                 "PAIR paired={} bonded={} connected={}",
@@ -206,7 +206,7 @@ async fn exchange(
             );
             state = status;
         }
-        pairing.context("BlueZ pairing failed or services did not resolve")?;
+        pairing.context("BlueZ pairing failed")?;
         ensure!(state.paired, "Pairing not confirmed by BlueZ");
     }
     if !state.connected {

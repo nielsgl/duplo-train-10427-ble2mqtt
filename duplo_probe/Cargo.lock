@@ -90,11 +90,12 @@ dependencies = [
 
 [[package]]
 name = "duplo-probe"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "bluez-async",
  "dbus",
+ "dbus-tokio",
  "futures-util",
  "serde",
  "serde_json",
