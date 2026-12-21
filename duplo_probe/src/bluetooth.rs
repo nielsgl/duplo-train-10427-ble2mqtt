@@ -28,7 +28,13 @@ pub async fn run(options: &Options, command: Command) -> Result<()> {
     );
     ensure!(adapter.powered, "Adapter is off. Check Bluetooth in HA.");
 
-    let devices = scan(&session, &adapter.id, options.scan_seconds).await?;
+    let mut devices = scan(&session, &adapter.id, options.scan_seconds).await?;
+    // A remote tap can arrive before the first advertisement after power-on.
+    // Extend only short, empty scans. Never repeat a connection or a write.
+    if command == Command::Green && devices.is_empty() && options.scan_seconds <= 15 {
+        println!("No LEGO advertisement yet. Scanning once more for the remote test.");
+        devices = scan(&session, &adapter.id, options.scan_seconds).await?;
+    }
     let candidates: Vec<_> = devices
         .iter()
         .filter(|d| {
@@ -53,14 +59,19 @@ pub async fn run(options: &Options, command: Command) -> Result<()> {
         _ => bail!("Multiple LEGO hubs nearby. Set train_address to select one."),
     };
     let id = &train.id;
+    let current = session.get_device_info(id).await?;
     ensure!(
-        !session.get_device_info(id).await?.connected,
+        current.mac_address == train.mac_address,
+        "Train address changed after discovery. Retry with the confirmed address."
+    );
+    ensure!(
+        !current.connected,
         "Already connected. Leaving the existing connection alone."
     );
     println!("Connecting to {}", train.mac_address);
     let result = timeout(
         Duration::from_secs(45),
-        exchange(&session, train, options.pair, command),
+        exchange(&session, &current, options.pair, command),
     )
     .await;
     // Connect can time out after the link came up but before service discovery.
@@ -139,29 +150,48 @@ async fn exchange(
     command: Command,
 ) -> Result<()> {
     let id = &train.id;
-    if pair && !train.paired {
+    let connected = if pair && !train.paired {
+        println!("PAIR requesting explicit pairing for {}", train.mac_address);
         session
             .pair_with_timeout(id, Duration::from_secs(20))
             .await
-            .context("BlueZ pairing failed")?;
-    }
-    if !session.get_device_info(id).await?.connected {
+            .context("BlueZ pairing failed or services did not resolve. Check the host pairing agent and train availability.")?;
+        let status = session.get_device_info(id).await?;
+        println!("PAIR paired={} bonded={}", status.paired, status.bonded);
+        ensure!(status.paired, "Pairing not confirmed by BlueZ");
+        status.connected
+    } else {
+        train.connected
+    };
+    if !connected {
         session
             .connect_with_timeout(id, Duration::from_secs(15))
             .await
             .context("BlueZ connect failed")?;
     }
     let info = session.get_device_info(id).await?;
+    ensure!(
+        info.connected,
+        "Train disconnected before notification setup"
+    );
+    ensure!(
+        !pair || info.paired,
+        "Pairing not confirmed after connection"
+    );
     println!("CONNECTED paired={} bonded={}", info.paired, info.bonded);
     let ch = session
         .get_service_characteristic_by_uuid(id, SERVICE, CHARACTERISTIC)
         .await
         .context("LEGO service or characteristic missing")?;
     let mut events = session.characteristic_event_stream(&ch.id).await?;
-    session
-        .start_notify(&ch.id)
-        .await
-        .context("LEGO notification subscription failed")?;
+    if let Err(error) = session.start_notify(&ch.id).await {
+        let hint = if info.paired {
+            "Check the link and close other controllers."
+        } else {
+            "Train was unpaired at connection. Verify the address before considering explicit pairing."
+        };
+        return Err(error).context(format!("LEGO notification subscription failed. {hint}"));
+    }
     println!("GATT LEGO notifications enabled");
     let result = async {
         sleep(Duration::from_millis(250)).await;

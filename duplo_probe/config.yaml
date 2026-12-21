@@ -1,6 +1,6 @@
 name: DUPLO Bluetooth Probe
 slug: duplo_probe
-version: "0.1.0"
+version: "0.1.1"
 description: Test the local Bluetooth adapter and request a LEGO DUPLO train battery reading without driving.
 arch:
   - amd64
