@@ -1,0 +1,23 @@
+name: DUPLO Bluetooth Probe
+slug: duplo_probe
+version: "0.1.0"
+description: Test the local Bluetooth adapter and request a LEGO DUPLO train battery reading without driving.
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: manual
+timeout: 120
+init: true
+host_dbus: true
+stdin: true
+options:
+  adapter: hci0
+  train_address: ""
+  scan_seconds: 15
+  pair: false
+schema:
+  adapter: "match(^hci[0-9]+$)"
+  train_address: "str?"
+  scan_seconds: "int(3,60)"
+  pair: bool

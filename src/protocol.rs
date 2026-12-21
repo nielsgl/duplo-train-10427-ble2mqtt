@@ -85,3 +85,21 @@ pub use commands::{
     speedometer_subscribe,
 };
 pub use messages::{CommandFeedback, DeviceType, IoEvent, ParsedMessage, parse_message};
+
+// Supervisor only builds the app directory. Compare every probe wire constant
+// with this bridge so the standalone Docker build cannot silently drift.
+#[cfg(test)]
+#[path = "../duplo_probe/src/protocol.rs"]
+mod probe;
+
+#[test]
+fn home_assistant_probe_matches_bridge() {
+    assert_eq!(probe::SERVICE, SERVICE_UUID);
+    assert_eq!(probe::CHARACTERISTIC, CHARACTERISTIC_UUID);
+    assert_eq!(probe::LEGO, MANUFACTURER_ID);
+    assert_eq!(probe::BATTERY.as_slice(), battery_request());
+    assert_eq!(
+        probe::GREEN.as_slice(),
+        led_color_command(crate::types::LedColor::Green.into())
+    );
+}
