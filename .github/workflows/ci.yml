@@ -39,6 +39,11 @@ jobs:
         run: cargo test --locked --bin duplo-train-controller
       - name: Test Home Assistant Bluetooth probe
         run: cargo test --locked --manifest-path duplo_probe/Cargo.toml
+      - name: Exercise packaged probe on a private simulated BlueZ bus
+        run: |
+          docker build -t duplo-probe:offline duplo_probe
+          docker build -t duplo-bluez:test tests/bluez
+          docker run --rm --network none duplo-bluez:test
 
   lint:
     name: Lint
