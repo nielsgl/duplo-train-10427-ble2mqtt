@@ -13,6 +13,11 @@ use crate::protocol::{BATTERY, CHARACTERISTIC, GREEN, LEGO, SERVICE, battery};
 use crate::{Command, Options};
 
 pub async fn run(options: &Options, command: Command) -> Result<()> {
+    let nearby = command == Command::PairNearby;
+    ensure!(
+        !nearby || options.allow_nearby_pairing,
+        "Nearby pairing is disabled"
+    );
     let (_io, session) = BluetoothSession::new()
         .await
         .context("Cannot access host D-Bus. Check host_dbus and /run/dbus/system_bus_socket")?;
@@ -28,7 +33,12 @@ pub async fn run(options: &Options, command: Command) -> Result<()> {
     );
     ensure!(adapter.powered, "Adapter is off. Check Bluetooth in HA.");
 
-    let mut devices = scan(&session, &adapter.id, options.scan_seconds).await?;
+    let seconds = if nearby {
+        options.scan_seconds.min(10)
+    } else {
+        options.scan_seconds
+    };
+    let mut devices = scan(&session, &adapter.id, seconds).await?;
     // A remote tap can arrive before the first advertisement after power-on.
     // Extend only short, empty scans. Never repeat a connection or a write.
     if command == Command::Green && devices.is_empty() && options.scan_seconds <= 15 {
@@ -59,6 +69,20 @@ pub async fn run(options: &Options, command: Command) -> Result<()> {
         _ => bail!("Multiple LEGO hubs nearby. Set train_address to select one."),
     };
     let id = &train.id;
+    if nearby {
+        // A rotating address cannot be pinned across power cycles. Limit this
+        // explicit one-shot command to the observed 10427 advertisement.
+        ensure!(
+            train
+                .name
+                .as_deref()
+                .is_some_and(|s| s.trim() == "DUPLO Train")
+                && train.services.contains(&SERVICE)
+                && train.manufacturer_data.get(&LEGO).and_then(|v| v.get(1)) == Some(&0x21)
+                && matches!(train.rssi, Some(-65..=0)),
+            "Nearby pairing requires the DUPLO Train advertisement and RSSI of at least -65 dBm"
+        );
+    }
     let current = session.get_device_info(id).await?;
     ensure!(
         current.mac_address == train.mac_address,
@@ -70,8 +94,8 @@ pub async fn run(options: &Options, command: Command) -> Result<()> {
     );
     println!("Connecting to {}", train.mac_address);
     let result = timeout(
-        Duration::from_secs(45),
-        exchange(&session, &current, options.pair, command),
+        Duration::from_secs(if nearby { 85 } else { 45 }),
+        exchange(&session, &current, options.pair || nearby, command),
     )
     .await;
     // Connect can time out after the link came up but before service discovery.
@@ -81,7 +105,7 @@ pub async fn run(options: &Options, command: Command) -> Result<()> {
         Ok(Err(e)) => eprintln!("Disconnect: {e}"),
         Err(_) => eprintln!("Disconnect timed out"),
     }
-    result.context("Connection or service discovery timed out")?
+    result.context("Bluetooth exchange timed out")?
 }
 
 fn eligible(name: &str, address: &str, target: &str) -> bool {
@@ -150,20 +174,42 @@ async fn exchange(
     command: Command,
 ) -> Result<()> {
     let id = &train.id;
-    let connected = if pair && !train.paired {
-        println!("PAIR requesting explicit pairing for {}", train.mac_address);
+    let nearby = command == Command::PairNearby;
+    let mut state = train.clone();
+    if nearby {
+        // Separate link and service discovery errors from a pairing timeout.
+        println!("LINK connecting before pairing");
         session
-            .pair_with_timeout(id, Duration::from_secs(20))
+            .connect_with_timeout(id, Duration::from_secs(15))
             .await
-            .context("BlueZ pairing failed or services did not resolve. Check the host pairing agent and train availability.")?;
-        let status = session.get_device_info(id).await?;
-        println!("PAIR paired={} bonded={}", status.paired, status.bonded);
-        ensure!(status.paired, "Pairing not confirmed by BlueZ");
-        status.connected
-    } else {
-        train.connected
-    };
-    if !connected {
+            .context("BlueZ connection or service discovery failed before pairing")?;
+        state = session.get_device_info(id).await?;
+        ensure!(state.connected, "Disconnected before pairing");
+        println!(
+            "LINK connected paired={} bonded={}",
+            state.paired, state.bonded
+        );
+        session
+            .get_service_characteristic_by_uuid(id, SERVICE, CHARACTERISTIC)
+            .await
+            .context("LEGO characteristic missing before pairing")?;
+    }
+    if pair && !state.paired {
+        println!("PAIR requesting explicit pairing for {}", train.mac_address);
+        let pairing = session
+            .pair_with_timeout(id, Duration::from_secs(if nearby { 45 } else { 20 }))
+            .await;
+        if let Ok(status) = session.get_device_info(id).await {
+            println!(
+                "PAIR paired={} bonded={} connected={}",
+                status.paired, status.bonded, status.connected
+            );
+            state = status;
+        }
+        pairing.context("BlueZ pairing failed or services did not resolve")?;
+        ensure!(state.paired, "Pairing not confirmed by BlueZ");
+    }
+    if !state.connected {
         session
             .connect_with_timeout(id, Duration::from_secs(15))
             .await

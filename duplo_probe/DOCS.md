@@ -22,6 +22,14 @@ This diagnostic app tests the Home Assistant OS host's Bluetooth adapter directl
 3. Look for `PAIR paired=true` after a new pairing request. `bonded=true` means BlueZ reports a stored bond. The app skips the pairing request for an already paired train. If pairing fails, check the host's pairing support before retrying. Do not clear other devices or reset the adapter.
 4. After a successful battery reply, stop the app, turn `pair` off, save and start again to test reconnection. Turning it off prevents new explicit pairing requests and leaves existing bonds in place.
 
+### If the train changes address on power-up
+
+Use this only when you can identify the single train next to the adapter. A name and signal strength alone cannot establish identity. Pairing may store a bond on the host.
+
+1. Stop the probe, clear `train_address`, leave `pair` off and enable `allow_nearby_pairing`. Save and start the app. In this mode startup only scans. Wait for Ready.
+2. With other LEGO hubs off and the LEGO app closed, power on the train beside the adapter. Send `command: pair_nearby` once via the action below. Each call uses a fresh scan of up to ten seconds. It requires exactly one LEGO device, named DUPLO Train, advertising the LEGO service and the observed train type byte `0x21` with signal strength at least −65 dBm. The app checks the LEGO characteristic before requesting pairing. Neither the remote nor startup sends this command.
+3. Check `LINK`, `PAIR`, `CONNECTED`, `GATT` and the battery result. If the device is already paired the app skips the pairing request. Stop the app and turn off `allow_nearby_pairing` when done. A normal `probe` with the address blank can then test whether the same train reconnects after power cycling.
+
 ## Repeat a test
 
 In **Developer tools → Actions**, choose **Home Assistant Supervisor → Write data to app stdin**. Select the running app and send a map containing `command: probe`. In YAML, replace the example slug with the actual app slug from its URL.

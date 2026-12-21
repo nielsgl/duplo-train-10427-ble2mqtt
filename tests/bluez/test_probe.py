@@ -15,6 +15,7 @@ from gi.repository import GLib
 ADAPTER = "/org/bluez/hci0"
 ADDRESS = "A1:B2:C3:D4:E5:F6"
 TRAIN = ADAPTER + "/dev_" + ADDRESS.replace(":", "_")
+OTHER = ADAPTER + "/dev_11_22_33_44_55_77"
 SERVICE = TRAIN + "/service0001"
 CHAR = SERVICE + "/char0002"
 SUFFIX = "-1212-efde-1623-785feabcd123"
@@ -61,6 +62,8 @@ class BlueZ(service.Object):
         # A stale cached device stays in GetManagedObjects during a missed scan.
         if calls.count("scan") not in missed_scans:
             exports[TRAIN].PropertiesChanged(DEVICE_IF, {"RSSI": dbus.Int16(-55)}, [])
+            if OTHER in objects:
+                exports[OTHER].PropertiesChanged(DEVICE_IF, {"RSSI": dbus.Int16(-54)}, [])
 
     @service.method(ADAPTER_IF)
     def StopDiscovery(self):
@@ -125,13 +128,17 @@ class ProbeTest(unittest.TestCase):
         global failure
         failure = None
         device.update(Connected=False, Paired=False, Bonded=False)
+        device["RSSI"] = dbus.Int16(-55)
+        device["ManufacturerData"] = dbus.Dictionary(
+            {dbus.UInt16(919): dbus.ByteArray([0, 0x21, 2, 255, 1, 0])}, signature="qv")
         calls.clear()
         missed_scans.clear()
 
-    def probe(self, *, pair=False, target=ADDRESS, command=None):
+    def probe(self, *, pair=False, target=ADDRESS, command=None, nearby=False):
         config = Path("/data/options.json")
         with config.open("x") as stream:
-            json.dump(dict(adapter="hci0", scan_seconds=3, train_address=target, pair=pair), stream)
+            json.dump(dict(adapter="hci0", scan_seconds=3, train_address=target, pair=pair,
+                           allow_nearby_pairing=nearby), stream)
         self.addCleanup(config.unlink)
         # Only the child uses this address as its system bus.
         env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
@@ -164,6 +171,41 @@ class ProbeTest(unittest.TestCase):
         self.assertIn("Train was unpaired", output)
         self.assertNotIn("PASS", output)
         self.assertEqual(calls, SCAN * 2 + ["connect", "notify", "disconnect"])
+
+    def test_nearby_requires_opt_in(self):
+        missed_scans.add(1)
+        self.assertIn("Nearby pairing is disabled", self.probe(target="", command="pair_nearby"))
+        self.assertEqual(calls, SCAN)
+
+    def test_nearby_waits_for_command_and_connects_first(self):
+        output = self.probe(target="", command="pair_nearby", nearby=True)
+        self.assertIn("Starting Scan", output)
+        self.assertIn("PASS train battery=82%", output)
+        self.assertEqual(calls, SCAN * 2 + ["connect", "pair", "notify", BATTERY,
+                                            "stop notify", "disconnect"])
+
+    def test_nearby_rejects_weak_signal(self):
+        device["RSSI"] = dbus.Int16(-75)
+        self.assertIn("Nearby pairing requires", self.probe(target="", command="pair_nearby", nearby=True))
+        self.assertEqual(calls, SCAN * 2)
+
+    def test_nearby_rejects_different_hub(self):
+        device["ManufacturerData"][dbus.UInt16(919)] = dbus.ByteArray([0, 0x40])
+        self.assertIn("Nearby pairing requires", self.probe(target="", command="pair_nearby", nearby=True))
+        self.assertEqual(calls, SCAN * 2)
+
+    def test_nearby_rejects_two_trains(self):
+        objects[OTHER] = {DEVICE_IF: dict(device, Address="11:22:33:44:55:77")}
+        self.addCleanup(objects.pop, OTHER)
+        output = self.probe(target="", command="pair_nearby", nearby=True)
+        self.assertIn("Multiple LEGO hubs", output)
+        self.assertEqual(calls, SCAN * 2)
+
+    def test_nearby_skips_already_paired_train(self):
+        device.update(Paired=True, Bonded=True)
+        output = self.probe(target="", command="pair_nearby", nearby=True)
+        self.assertIn("PASS train battery=82%", output)
+        self.assertEqual(calls, SCAN * 2 + ["connect", "notify", BATTERY, "stop notify", "disconnect"])
 
     def test_pair_once_then_delayed_remote(self):
         missed_scans.add(2)
@@ -215,7 +257,7 @@ class ProbeTest(unittest.TestCase):
 if __name__ == "__main__":
     DBusGMainLoop(set_as_default=True)
     name = service.BusName("org.bluez", bus=dbus.SessionBus(), do_not_queue=True)
-    exports = {path: BlueZ(name, path) for path in ["/", *objects]}
+    exports = {path: BlueZ(name, path) for path in ["/", OTHER, *objects]}
     loop = GLib.MainLoop()
     threading.Thread(target=loop.run, daemon=True).start()
     try:

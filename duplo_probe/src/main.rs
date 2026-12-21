@@ -19,10 +19,16 @@ struct Options {
     train_address: String,
     scan_seconds: u64,
     pair: bool,
+    #[serde(default)]
+    allow_nearby_pairing: bool,
 }
 
 impl Options {
     fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.allow_nearby_pairing || (self.train_address.is_empty() && !self.pair),
+            "Nearby pairing requires an empty train_address and fixed-address pairing off"
+        );
         let suffix = self.adapter.strip_prefix("hci").unwrap_or_default();
         ensure!(
             !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()),
@@ -55,6 +61,8 @@ enum Command {
     Scan,
     Probe,
     Green,
+    #[serde(rename = "pair_nearby")]
+    PairNearby,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -86,12 +94,16 @@ async fn main() -> Result<()> {
                         eprintln!("Busy. Dropped extra request.");
                     }
                 }
-                Err(_) => eprintln!("Expected a JSON command: scan, probe or green"),
+                Err(_) => eprintln!("Expected scan, probe, green or pair_nearby"),
             }
         }
     });
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut command = Command::Probe;
+    let mut command = if options.allow_nearby_pairing {
+        Command::Scan
+    } else {
+        Command::Probe
+    };
     loop {
         println!("Starting {command:?} on {}", options.adapter);
         let check = run(&options, command);
@@ -146,11 +158,18 @@ mod tests {
             train_address: String::new(),
             scan_seconds: 10,
             pair: true,
+            allow_nearby_pairing: false,
         };
         assert!(o.validate().is_err());
         o.train_address = "A1:B2:C3:D4:E5:xx".into();
         assert!(o.validate().is_err());
         o.train_address = "A1:B2:C3:D4:E5:FF".into();
+        o.validate().unwrap();
+        o.allow_nearby_pairing = true;
+        assert!(o.validate().is_err());
+        o.pair = false;
+        assert!(o.validate().is_err());
+        o.train_address.clear();
         o.validate().unwrap();
         o.scan_seconds = 0;
         assert!(o.validate().is_err());
