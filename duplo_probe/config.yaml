@@ -1,7 +1,7 @@
 name: DUPLO Bluetooth Probe
 slug: duplo_probe
-version: "0.1.3"
-description: Test the local Bluetooth adapter and request a LEGO DUPLO train battery reading without driving.
+version: "0.2.0"
+description: Test Bluetooth or run a timed remote control session with a bonded DUPLO Train.
 arch:
   - amd64
   - aarch64
@@ -17,9 +17,11 @@ options:
   scan_seconds: 15
   pair: false
   allow_nearby_pairing: false
+  remote_control: false
 schema:
   adapter: "match(^hci[0-9]+$)"
   train_address: "str?"
   scan_seconds: "int(3,60)"
   pair: bool
   allow_nearby_pairing: "bool?"
+  remote_control: "bool?"

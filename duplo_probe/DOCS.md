@@ -1,6 +1,24 @@
 # DUPLO Bluetooth Probe
 
-This diagnostic app tests the Home Assistant OS host's Bluetooth adapter directly through BlueZ over D-Bus. It has no motor control, MQTT credentials, USB passthrough, HTTP server or HA API token requirement. Sharing the host system bus is a meaningful permission. Install only from a source you trust.
+This diagnostic app tests the Home Assistant OS host's Bluetooth adapter directly through BlueZ over D-Bus. The default diagnostic mode has no motor commands. A separate opt-in mode can operate the motor during a timed session. Neither mode needs MQTT credentials, USB passthrough, an HTTP server or an HA API token. Sharing the host system bus is a meaningful permission. Install only from a source you trust.
+
+## Drive with a STYRBAR remote
+
+1. Complete the battery test and pairing below first. Turn pairing off and run another probe. Copy the address shown **after reconnection**, with `paired=true bonded=true`. The initial advertisement may use a temporary address.
+2. Stop the app. Set `train_address` to that bonded address, both pairing options to off, `scan_seconds` to 5 and `remote_control` to on. Save and start. The log should show **Idle**.
+3. Create a Home Assistant script in YAML using [the example](https://github.com/nielsgl/duplo-train-10427-ble2mqtt/blob/codex/ha-bluetooth-probe/examples/styrbar-drive.yaml). Replace every `REMOTE_DEVICE_ID` with the ZHA switch device ID and every `REPOSITORY_duplo_probe` with your installed app slug. Existing light actions or Zigbee bindings can still respond.
+4. Put the train on a clear track on the floor, close the LEGO app, run the script and wake the train. Wait for a green light and `DRIVE ready`. Test the horn first. Use short taps.
+
+| Button | Action |
+| --- | --- |
+| Right | Forward at 40% power |
+| Left | Backward at 40% power |
+| Top (brighter) | Horn |
+| Bottom (dimmer) | Stop, including during a direction change |
+
+The script sends `play` and listens for 15 minutes. The app holds one connection, checks for a battery reply before accepting input and ignores early presses. Each direction runs for up to eight seconds before the app sends stop. Repeating the same direction while moving does not extend the timer. Changing direction sends stop, then waits 1.2 seconds. Pressing bottom cancels that change. A lost connection requires a fresh battery reply and a new press.
+
+The stop timer runs on the NAS. A lost link can prevent delivery. Keep the train within reach and use its physical power button if necessary. To finish early, stop the train before cancelling the script and stopping the app. Cancelling just the script removes its listeners but can leave the app connected until its own 15-minute timeout. To return to diagnostics, disable `remote_control` and restart the app.
 
 ## First test
 

@@ -8,6 +8,15 @@ pub const LEGO: u16 = 0x0397;
 pub const BATTERY: [u8; 5] = [5, 0, 1, 6, 5];
 pub const GREEN: [u8; 11] = [11, 0, 0x81, 0x34, 0x11, 0x51, 1, 4, 1, 7, 0];
 
+pub const HORN: [u8; 11] = [11, 0, 0x81, 0x34, 0x11, 0x51, 1, 7, 1, 0, 0];
+pub const FORWARD: [u8; 8] = motor(40);
+pub const BACKWARD: [u8; 8] = motor(-40);
+pub const STOP: [u8; 8] = motor(0);
+
+const fn motor(power: i8) -> [u8; 8] {
+    [8, 0, 0x81, 0x32, 0x11, 0x51, 0, power as u8]
+}
+
 /// A notification can contain several LWP messages. Only accept a complete
 /// hub-property update (or the request opcode echoed by some firmware).
 pub fn battery(mut data: &[u8]) -> Option<u8> {

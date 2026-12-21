@@ -21,6 +21,8 @@ struct Options {
     pair: bool,
     #[serde(default)]
     allow_nearby_pairing: bool,
+    #[serde(default)]
+    remote_control: bool,
 }
 
 impl Options {
@@ -28,6 +30,11 @@ impl Options {
         ensure!(
             !self.allow_nearby_pairing || (self.train_address.is_empty() && !self.pair),
             "Nearby pairing requires an empty train_address and fixed-address pairing off"
+        );
+        ensure!(
+            !self.remote_control
+                || (!self.train_address.is_empty() && !self.pair && !self.allow_nearby_pairing),
+            "Remote control requires a fixed bonded train address and both pairing options off"
         );
         let suffix = self.adapter.strip_prefix("hci").unwrap_or_default();
         ensure!(
@@ -79,6 +86,12 @@ async fn main() -> Result<()> {
         &std::fs::read("/data/options.json").context("Missing Home Assistant app options")?,
     )?;
     options.validate()?;
+    if options.remote_control {
+        #[cfg(target_os = "linux")]
+        return bluetooth::remote::serve(&options).await;
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("Remote control requires Linux with BlueZ");
+    }
     println!(
         "DUPLO Bluetooth Probe {}. No motor commands.",
         env!("CARGO_PKG_VERSION")
@@ -141,6 +154,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remote_requires_fixed_address_and_pairing_off() {
+        let mut o: Options = serde_json::from_str(
+            r#"{"adapter":"hci0","scan_seconds":5,"pair":false,"remote_control":true}"#,
+        )
+        .unwrap();
+        assert!(o.validate().is_err());
+        o.train_address = "A1:B2:C3:D4:E5:FF".into();
+        o.validate().unwrap();
+        o.pair = true;
+        assert!(o.validate().is_err());
+        o.pair = false;
+        o.allow_nearby_pairing = true;
+        assert!(o.validate().is_err());
+    }
+
+    #[test]
     fn only_diagnostic_commands() {
         assert_eq!(
             serde_json::from_str::<Command>(r#"{"command":"green"}"#).unwrap(),
@@ -159,6 +188,7 @@ mod tests {
             scan_seconds: 10,
             pair: true,
             allow_nearby_pairing: false,
+            remote_control: false,
         };
         assert!(o.validate().is_err());
         o.train_address = "A1:B2:C3:D4:E5:xx".into();

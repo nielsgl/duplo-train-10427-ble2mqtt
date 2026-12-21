@@ -25,6 +25,11 @@ DEVICE_IF = "org.bluez.Device1"
 CHAR_IF = "org.bluez.GattCharacteristic1"
 BATTERY = "0500010605"
 GREEN = "0b00813411510104010700"
+HORN = "0b00813411510107010000"
+FORWARD = "0800813211510028"
+BACKWARD = "08008132115100d8"
+STOP = "0800813211510000"
+unexpected_reverse = threading.Event()
 
 
 class BlueZ(service.Object):
@@ -128,6 +133,8 @@ class BlueZ(service.Object):
     def WriteValue(self, data, options):
         frame = bytes(data).hex()
         calls.append(frame)
+        if frame == BACKWARD:
+            unexpected_reverse.set()
         if frame == BATTERY:
             level = 255 if failure == "battery" else 82
             self.PropertiesChanged(CHAR_IF, {"Value": dbus.ByteArray([6, 0, 1, 6, 6, level])}, [])
@@ -162,6 +169,7 @@ class ProbeTest(unittest.TestCase):
         agent.clear()
         calls.clear()
         missed_scans.clear()
+        unexpected_reverse.clear()
 
     def probe(self, *, pair=False, target=ADDRESS, command=None, nearby=False):
         config = Path("/data/options.json")
@@ -192,6 +200,116 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, output)
             self.assertFalse(agent, output)
             return output
+
+    def controller(self, *, bonded=True):
+        device.update(Paired=bonded, Bonded=bonded)
+        config = Path("/data/options.json")
+        with config.open("x") as stream:
+            json.dump(dict(adapter="hci0", scan_seconds=3, train_address=ADDRESS, pair=False,
+                           remote_control=True), stream)
+        self.addCleanup(config.unlink)
+        env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
+        proc = subprocess.Popen(["duplo-probe"], env=env, text=True, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=3)
+            signal.alarm(0)
+        self.addCleanup(cleanup)
+        signal.alarm(35)
+
+        def press(key):
+            proc.stdin.write(json.dumps({"command": key}) + "\n")
+            proc.stdin.flush()
+
+        def expect(text):
+            output = ""
+            for line in proc.stdout:
+                output += line
+                if text in line:
+                    return
+            self.fail(f"Expected {text}: {output}")
+
+        expect("Idle. Send play")
+        press("forward")
+        expect("Remote idle")
+        self.assertEqual(calls, [])
+        press("play")
+        return proc, press, expect
+
+    def test_controller_remote_session(self):
+        proc, press, expect = self.controller()
+        press("forward")
+        expect("DRIVE ready")
+        expect("Ignored stale")
+        self.assertEqual(calls, SCAN + ["connect", "notify", BATTERY, GREEN, "stop notify"])
+        for key in ["horn", "forward", "stop", "backward", "stop"]:
+            press(key)
+            expect("DRIVE sent " + key.title())
+        press("end")
+        expect("Session ended")
+        self.assertEqual(calls[-6:], [HORN, FORWARD, STOP, BACKWARD, STOP, "disconnect"])
+
+    def test_controller_reverses_and_stops_on_shutdown(self):
+        proc, press, expect = self.controller()
+        expect("DRIVE ready")
+        press("forward")
+        expect("DRIVE sent Forward")
+        press("backward")
+        expect("Stop before reversing")
+        expect("DRIVE sent Backward")
+        proc.terminate()
+        proc.wait(timeout=4)
+        self.assertEqual(calls[-5:], [FORWARD, STOP, BACKWARD, STOP, "disconnect"])
+
+    def test_controller_stop_cancels_pending_reverse(self):
+        proc, press, expect = self.controller()
+        expect("DRIVE ready")
+        press("forward")
+        expect("DRIVE sent Forward")
+        press("backward")
+        expect("Stop before reversing")
+        press("stop")
+        expect("DRIVE sent Stop")
+        # Give a mistakenly scheduled reversal time to reach the fake train.
+        self.assertFalse(unexpected_reverse.wait(timeout=1.5))
+        press("end")
+        expect("Session ended")
+        self.assertEqual(calls[-4:], [FORWARD, STOP, STOP, "disconnect"])
+
+    def test_controller_automatic_stop(self):
+        proc, press, expect = self.controller()
+        expect("DRIVE ready")
+        press("forward")
+        expect("DRIVE sent Forward")
+        press("horn")
+        expect("DRIVE sent Horn")
+        expect("DRIVE sent Stop")
+        self.assertEqual(calls[-3:], [FORWARD, HORN, STOP])
+
+    def test_controller_rejects_unbonded(self):
+        proc, press, expect = self.controller(bonded=False)
+        expect("Skipping device")
+        press("end")
+        expect("Session ended")
+        self.assertEqual(calls, SCAN)
+
+    def test_controller_never_replays_on_reconnect(self):
+        proc, press, expect = self.controller()
+        expect("DRIVE ready")
+        press("forward")
+        expect("DRIVE sent Forward")
+        device.update(Connected=False)
+        exports[TRAIN].PropertiesChanged(DEVICE_IF, {"Connected": dbus.Boolean(False)}, [])
+        expect("Remote disconnected")
+        press("backward")
+        expect("DRIVE ready")
+        press("end")
+        expect("Session ended")
+        self.assertEqual(calls.count(FORWARD), 1)
+        self.assertNotIn(BACKWARD, calls)
+        self.assertEqual(calls.count(BATTERY), 2)
 
     def test_unpaired_notification_failure(self):
         missed_scans.add(1)

@@ -1,4 +1,5 @@
 mod pairing;
+pub mod remote;
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -14,7 +15,10 @@ use tokio::time::{sleep, timeout};
 use crate::protocol::{BATTERY, CHARACTERISTIC, GREEN, LEGO, SERVICE, battery};
 use crate::{Command, Options};
 
-pub async fn run(options: &Options, command: Command) -> Result<()> {
+async fn find(
+    options: &Options,
+    command: Command,
+) -> Result<Option<(BluetoothSession, DeviceInfo)>> {
     let nearby = command == Command::PairNearby;
     ensure!(
         !nearby || options.allow_nearby_pairing,
@@ -60,7 +64,7 @@ pub async fn run(options: &Options, command: Command) -> Result<()> {
         })
         .collect();
     if command == Command::Scan {
-        return Ok(());
+        return Ok(None);
     }
     let train = match candidates.as_slice() {
         [] if devices.is_empty() => {
@@ -94,12 +98,26 @@ pub async fn run(options: &Options, command: Command) -> Result<()> {
         !current.connected,
         "Already connected. Leaving the existing connection alone."
     );
-    println!("Connecting to {}", train.mac_address);
+    Ok(Some((session, current)))
+}
+
+pub async fn run(options: &Options, command: Command) -> Result<()> {
+    let Some((session, current)) = find(options, command).await? else {
+        return Ok(());
+    };
+    let nearby = command == Command::PairNearby;
+    println!("Connecting to {}", current.mac_address);
     let result = timeout(
         Duration::from_secs(if options.pair || nearby { 85 } else { 45 }),
         exchange(&session, &current, options.pair || nearby, command),
     )
     .await;
+    release(&session, &current).await;
+    result.context("Bluetooth exchange timed out")?
+}
+
+async fn release(session: &BluetoothSession, train: &DeviceInfo) {
+    let id = &train.id;
     // Connect can time out after the link came up but before service discovery.
     // Always release the selected link, even when notification setup failed.
     match timeout(Duration::from_secs(5), session.disconnect(id)).await {
@@ -107,7 +125,6 @@ pub async fn run(options: &Options, command: Command) -> Result<()> {
         Ok(Err(e)) => eprintln!("Disconnect: {e}"),
         Err(_) => eprintln!("Disconnect timed out"),
     }
-    result.context("Bluetooth exchange timed out")?
 }
 
 fn eligible(name: &str, address: &str, target: &str) -> bool {
