@@ -15,7 +15,7 @@ Add this fork to the Home Assistant app store as a custom repository, then insta
 https://github.com/nielsgl/duplo-train-10427-ble2mqtt#codex/ha-bluetooth-probe
 ```
 
-The Supervisor builds the app on amd64 or aarch64. The app requests host D-Bus access and tests a real train battery reply without driving in its default mode. The optional [timed STYRBAR driving script](examples/styrbar-drive.yaml) controls a bonded train directly over Bluetooth. Neither mode needs MQTT. See the [app guide](duplo_probe/DOCS.md) and [optional STYRBAR test](examples/styrbar-probe.yaml). The standalone MQTT bridge below is unchanged.
+The Supervisor builds the app on amd64 or aarch64. The app requests host D-Bus access and tests a real train battery reply without driving in its default mode. The [STYRBAR automation](examples/styrbar-auto.yaml) controls a bonded train directly over Bluetooth, with automatic reconnection and idle shutdown. A [timed script](examples/styrbar-drive.yaml) is also available for testing. These modes work without MQTT. The dashboard below requires the separate MQTT bridge. See the [app guide](duplo_probe/DOCS.md) and [optional STYRBAR test](examples/styrbar-probe.yaml). The standalone MQTT bridge below is unchanged.
 
 To test the packaged probe without a train, run these commands from the repository root with Docker running.
 

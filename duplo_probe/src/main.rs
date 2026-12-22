@@ -23,6 +23,14 @@ struct Options {
     allow_nearby_pairing: bool,
     #[serde(default)]
     remote_control: bool,
+    #[serde(default)]
+    auto_connect: bool,
+    #[serde(default = "default_idle_minutes")]
+    idle_minutes: u64,
+}
+
+fn default_idle_minutes() -> u64 {
+    15
 }
 
 impl Options {
@@ -35,6 +43,14 @@ impl Options {
             !self.remote_control
                 || (!self.train_address.is_empty() && !self.pair && !self.allow_nearby_pairing),
             "Remote control requires a fixed bonded train address and both pairing options off"
+        );
+        ensure!(
+            !self.auto_connect || self.remote_control,
+            "Automatic connection requires remote control"
+        );
+        ensure!(
+            (1..=60).contains(&self.idle_minutes),
+            "Idle minutes must be 1–60"
         );
         let suffix = self.adapter.strip_prefix("hci").unwrap_or_default();
         ensure!(
@@ -160,8 +176,16 @@ mod tests {
         )
         .unwrap();
         assert!(o.validate().is_err());
+        assert_eq!(o.idle_minutes, 15);
         o.train_address = "A1:B2:C3:D4:E5:FF".into();
+        o.auto_connect = true;
         o.validate().unwrap();
+        o.remote_control = false;
+        assert!(o.validate().is_err());
+        o.remote_control = true;
+        o.idle_minutes = 0;
+        assert!(o.validate().is_err());
+        o.idle_minutes = 15;
         o.pair = true;
         assert!(o.validate().is_err());
         o.pair = false;
@@ -189,6 +213,8 @@ mod tests {
             pair: true,
             allow_nearby_pairing: false,
             remote_control: false,
+            auto_connect: false,
+            idle_minutes: 15,
         };
         assert!(o.validate().is_err());
         o.train_address = "A1:B2:C3:D4:E5:xx".into();

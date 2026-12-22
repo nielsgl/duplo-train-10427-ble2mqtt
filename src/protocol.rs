@@ -100,6 +100,10 @@ fn home_assistant_probe_matches_bridge() {
     assert_eq!(probe::FORWARD.as_slice(), motor_command(40));
     assert_eq!(probe::BACKWARD.as_slice(), motor_command(-40));
     assert_eq!(probe::STOP.as_slice(), motor_command(0));
+    assert_eq!(
+        probe::SPEED_SUBSCRIBE.as_slice(),
+        speedometer_subscribe(0x33, 1)
+    );
     assert_eq!(probe::HORN.as_slice(), horn_command());
     assert_eq!(probe::BATTERY.as_slice(), battery_request());
     assert_eq!(

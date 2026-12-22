@@ -29,6 +29,9 @@ HORN = "0b00813411510107010000"
 FORWARD = "0800813211510028"
 BACKWARD = "08008132115100d8"
 STOP = "0800813211510000"
+SPEED_SUBSCRIBE = "0a004133000100000001"
+SPEED_REQUEST = "0500213300"
+SWITCH_OFF = "04000201"
 unexpected_reverse = threading.Event()
 
 
@@ -135,6 +138,11 @@ class BlueZ(service.Object):
         calls.append(frame)
         if frame == BACKWARD:
             unexpected_reverse.set()
+        if frame == SPEED_REQUEST:
+            self.PropertiesChanged(CHAR_IF, {"Value": dbus.ByteArray([5, 0, 0x45, 0x33, 0])}, [])
+        if frame == SWITCH_OFF and failure != "no_poweroff":
+            self.PropertiesChanged(CHAR_IF, {"Value": dbus.ByteArray([4, 0, 2, 0x30])}, [])
+            missed_scans.add(calls.count("scan") + 1)
         if frame == BATTERY:
             level = 255 if failure == "battery" else 82
             self.PropertiesChanged(CHAR_IF, {"Value": dbus.ByteArray([6, 0, 1, 6, 6, level])}, [])
@@ -201,12 +209,12 @@ class ProbeTest(unittest.TestCase):
             self.assertFalse(agent, output)
             return output
 
-    def controller(self, *, bonded=True):
+    def controller(self, *, bonded=True, auto=False):
         device.update(Paired=bonded, Bonded=bonded)
         config = Path("/data/options.json")
         with config.open("x") as stream:
             json.dump(dict(adapter="hci0", scan_seconds=3, train_address=ADDRESS, pair=False,
-                           remote_control=True), stream)
+                           remote_control=True, auto_connect=auto, idle_minutes=1), stream)
         self.addCleanup(config.unlink)
         env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
         proc = subprocess.Popen(["duplo-probe"], env=env, text=True, stdin=subprocess.PIPE,
@@ -217,7 +225,7 @@ class ProbeTest(unittest.TestCase):
             proc.communicate(timeout=3)
             signal.alarm(0)
         self.addCleanup(cleanup)
-        signal.alarm(35)
+        signal.alarm(95 if auto else 35)
 
         def press(key):
             proc.stdin.write(json.dumps({"command": key}) + "\n")
@@ -231,12 +239,63 @@ class ProbeTest(unittest.TestCase):
                     return
             self.fail(f"Expected {text}: {output}")
 
+        if auto:
+            expect("Automatic connection")
+            return proc, press, expect
         expect("Idle. Send play")
         press("forward")
         expect("Remote idle")
         self.assertEqual(calls, [])
         press("play")
         return proc, press, expect
+
+    def test_auto_idle_shutdown_and_wake(self):
+        proc, press, expect = self.controller(auto=True)
+        expect("DRIVE ready")
+        expect("SPEED moving=false")
+        press("horn")
+        expect("DRIVE sent Horn")
+        expect("IDLE hub acknowledged switch-off")
+        expect("AUTO waiting")
+        self.assertEqual(calls, SCAN + ["connect", "notify", BATTERY, GREEN, SPEED_SUBSCRIBE,
+                                        SPEED_REQUEST, HORN, SPEED_REQUEST, SWITCH_OFF, "disconnect", "scan"])
+        press("forward")
+        expect("Ignored input while disconnected")
+        exports[TRAIN].PropertiesChanged(DEVICE_IF, {"RSSI": dbus.Int16(-53)}, [])
+        expect("DRIVE ready")
+        self.assertEqual(calls.count(BATTERY), 2)
+        self.assertNotIn(FORWARD, calls)
+
+    def test_auto_shutdown_unconfirmed_does_not_immediately_reconnect(self):
+        global failure
+        failure = "no_poweroff"
+        proc, press, expect = self.controller(auto=True)
+        expect("DRIVE ready")
+        expect("IDLE shutdown unconfirmed")
+        expect("AUTO waiting")
+        self.assertEqual(calls.count(SWITCH_OFF), 1)
+        # Reports from an awake hub must not wake it again.
+        for _ in range(4):
+            exports[TRAIN].PropertiesChanged(DEVICE_IF, {"RSSI": dbus.Int16(-55)}, [])
+            unexpected_reverse.wait(timeout=1)
+        self.assertEqual(calls.count("connect"), 1)
+
+    def test_auto_accepts_only_a_fresh_bond_and_ignores_old_session_end(self):
+        missed_scans.add(1)
+        proc, press, expect = self.controller(auto=True)
+        expect("AUTO waiting")
+        press("backward")
+        expect("Ignored input while disconnected")
+        self.assertEqual(calls, ["scan"])
+        exports[TRAIN].PropertiesChanged(DEVICE_IF, {"RSSI": dbus.Int16(-54)}, [])
+        expect("DRIVE ready")
+        press("end")
+        expect("SPEED moving=false")
+        press("horn")
+        expect("DRIVE sent Horn")
+        self.assertNotIn(BACKWARD, calls)
+        self.assertNotIn("pair", calls)
+        self.assertEqual(calls.count("scan"), 1)
 
     def test_controller_remote_session(self):
         proc, press, expect = self.controller()

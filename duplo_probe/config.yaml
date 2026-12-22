@@ -1,7 +1,7 @@
 name: DUPLO Bluetooth Probe
 slug: duplo_probe
-version: "0.2.0"
-description: Test Bluetooth or run a timed remote control session with a bonded DUPLO Train.
+version: "0.3.0"
+description: Test Bluetooth or drive a bonded DUPLO Train with automatic connection and idle shutdown.
 arch:
   - amd64
   - aarch64
@@ -18,6 +18,8 @@ options:
   pair: false
   allow_nearby_pairing: false
   remote_control: false
+  auto_connect: false
+  idle_minutes: 15
 schema:
   adapter: "match(^hci[0-9]+$)"
   train_address: "str?"
@@ -25,3 +27,5 @@ schema:
   pair: bool
   allow_nearby_pairing: "bool?"
   remote_control: "bool?"
+  auto_connect: "bool?"
+  idle_minutes: "int(1,60)?"

@@ -18,6 +18,7 @@ use crate::{Command, Options};
 async fn find(
     options: &Options,
     command: Command,
+    wait_for_absence: bool,
 ) -> Result<Option<(BluetoothSession, DeviceInfo)>> {
     let nearby = command == Command::PairNearby;
     ensure!(
@@ -44,12 +45,15 @@ async fn find(
     } else {
         options.scan_seconds
     };
-    let mut devices = scan(&session, &adapter.id, seconds).await?;
+    let watch = options
+        .auto_connect
+        .then_some((options.train_address.as_str(), wait_for_absence));
+    let mut devices = scan(&session, &adapter.id, seconds, watch).await?;
     // A remote tap can arrive before the first advertisement after power-on.
     // Extend only short, empty scans. Never repeat a connection or a write.
     if command == Command::Green && devices.is_empty() && options.scan_seconds <= 15 {
         println!("No LEGO advertisement yet. Scanning once more for the remote test.");
-        devices = scan(&session, &adapter.id, options.scan_seconds).await?;
+        devices = scan(&session, &adapter.id, options.scan_seconds, None).await?;
     }
     let candidates: Vec<_> = devices
         .iter()
@@ -102,14 +106,14 @@ async fn find(
 }
 
 pub async fn run(options: &Options, command: Command) -> Result<()> {
-    let Some((session, current)) = find(options, command).await? else {
+    let Some((session, current)) = find(options, command, false).await? else {
         return Ok(());
     };
     let nearby = command == Command::PairNearby;
     println!("Connecting to {}", current.mac_address);
     let result = timeout(
         Duration::from_secs(if options.pair || nearby { 85 } else { 45 }),
-        exchange(&session, &current, options.pair || nearby, command),
+        exchange(&session, &current, options.pair || nearby, command, false),
     )
     .await;
     release(&session, &current).await;
@@ -140,6 +144,7 @@ async fn scan(
     session: &BluetoothSession,
     adapter: &AdapterId,
     seconds: u64,
+    watch: Option<(&str, bool)>,
 ) -> Result<Vec<DeviceInfo>> {
     // Listen before starting discovery and exclude cached, absent devices.
     let mut events = session.adapter_event_stream(adapter).await?;
@@ -152,37 +157,83 @@ async fn scan(
         .start_discovery_on_adapter_with_filter(adapter, &filter)
         .await
         .context("BlueZ refused discovery")?;
-    println!("SCAN listening for {seconds}s");
-    let mut fresh = HashSet::new();
-    let deadline = sleep(Duration::from_secs(seconds));
-    tokio::pin!(deadline);
-    loop {
-        tokio::select! {
-            _ = &mut deadline => break,
-            event = events.next() => match event {
-                Some(BluetoothEvent::Device { id, event: DeviceEvent::Discovered
-                    | DeviceEvent::Rssi { .. } | DeviceEvent::ManufacturerData { .. }
-                    | DeviceEvent::ServiceData { .. } | DeviceEvent::Services { .. }
-                }) if id.adapter() == *adapter => {fresh.insert(id);}
-                Some(_) => (),
-                None => break,
-            },
-        }
+    if watch.is_some() {
+        println!("AUTO waiting for the bonded train");
+    } else {
+        println!("SCAN listening for {seconds}s");
     }
-    // Snapshot while discovery is still active, then release only our scan.
-    let snapshot = session.get_devices_on_adapter(adapter).await;
+    // Keep a single discovery session open while waiting. A cached bond
+    // alone is never evidence that a powered-off train has come back.
+    // Look up the bonded BlueZ object once. While the train is off, avoid
+    // fetching every nearby device on each scan window.
+    let target = if let Some((address, _)) = watch {
+        session
+            .get_devices_on_adapter(adapter)
+            .await?
+            .into_iter()
+            .find(|d| d.mac_address.to_string().eq_ignore_ascii_case(address))
+            .map(|d| d.id)
+    } else {
+        None
+    };
+    let mut quiet_windows = 0;
+    let mut deferred = watch.is_some_and(|(_, defer)| defer);
+    let mut health_check = tokio::time::Instant::now();
+    let devices = loop {
+        let mut fresh = HashSet::new();
+        let deadline = sleep(Duration::from_secs(seconds));
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                _ = &mut deadline => break,
+                event = events.next() => match event {
+                    Some(BluetoothEvent::Device { id, event: DeviceEvent::Discovered
+                        | DeviceEvent::Rssi { .. } | DeviceEvent::ManufacturerData { .. }
+                        | DeviceEvent::ServiceData { .. } | DeviceEvent::Services { .. }
+                    }) if id.adapter() == *adapter => {fresh.insert(id);}
+                    Some(_) => (),
+                    None => bail!("Bluetooth discovery stream closed"),
+                },
+            }
+        }
+        if let Some(id) = &target
+            && !fresh.contains(id)
+            && !deferred
+            && health_check.elapsed() < Duration::from_secs(60)
+        {
+            continue;
+        }
+        health_check = tokio::time::Instant::now();
+        let snapshot = session.get_devices_on_adapter(adapter).await?;
+        let devices: Vec<_> = snapshot
+            .into_iter()
+            .filter(|d| {
+                fresh.contains(&d.id)
+                    && (d.manufacturer_data.contains_key(&LEGO) || d.services.contains(&SERVICE))
+            })
+            .collect();
+        if let Some((address, _)) = watch {
+            let seen = devices
+                .iter()
+                .find(|d| d.mac_address.to_string().eq_ignore_ascii_case(address));
+            if deferred {
+                quiet_windows = if seen.is_none() { quiet_windows + 1 } else { 0 };
+                if quiet_windows >= 2 {
+                    deferred = false;
+                }
+                continue;
+            }
+            if !seen.is_some_and(|d| d.paired && d.bonded && !d.connected) {
+                continue;
+            }
+        }
+        println!("SCAN fresh={} LEGO={}", fresh.len(), devices.len());
+        break devices;
+    };
     session
         .stop_discovery_on_adapter(adapter)
         .await
         .context("Cannot release BlueZ discovery session")?;
-    let devices: Vec<_> = snapshot?
-        .into_iter()
-        .filter(|d| {
-            fresh.contains(&d.id)
-                && (d.manufacturer_data.contains_key(&LEGO) || d.services.contains(&SERVICE))
-        })
-        .collect();
-    println!("SCAN fresh={} LEGO={}", fresh.len(), devices.len());
     Ok(devices)
 }
 
@@ -191,6 +242,7 @@ async fn exchange(
     train: &DeviceInfo,
     pair: bool,
     command: Command,
+    keep_notifications: bool,
 ) -> Result<()> {
     let id = &train.id;
     let nearby = command == Command::PairNearby;
@@ -289,7 +341,9 @@ async fn exchange(
         Ok(())
     }
     .await;
-    if let Err(e) = session.stop_notify(&ch.id).await {
+    if (!keep_notifications || result.is_err())
+        && let Err(e) = session.stop_notify(&ch.id).await
+    {
         eprintln!("Stop notifications: {e}");
     }
     result

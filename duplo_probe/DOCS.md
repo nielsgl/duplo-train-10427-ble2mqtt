@@ -1,13 +1,15 @@
 # DUPLO Bluetooth Probe
 
-This diagnostic app tests the Home Assistant OS host's Bluetooth adapter directly through BlueZ over D-Bus. The default diagnostic mode has no motor commands. A separate opt-in mode can operate the motor during a timed session. Neither mode needs MQTT credentials, USB passthrough, an HTTP server or an HA API token. Sharing the host system bus is a meaningful permission. Install only from a source you trust.
+This diagnostic app tests the Home Assistant OS host's Bluetooth adapter directly through BlueZ over D-Bus. The default diagnostic mode has no motor commands. Remote control supports automatic connection or a manually started test session. Neither mode needs MQTT credentials, USB passthrough, an HTTP server or an HA API token. Sharing the host system bus is a meaningful permission. Install only from a source you trust.
 
 ## Drive with a STYRBAR remote
 
 1. Complete the battery test and pairing below first. Turn pairing off and run another probe. Copy the address shown **after reconnection**, with `paired=true bonded=true`. The initial advertisement may use a temporary address.
-2. Stop the app. Set `train_address` to that bonded address, both pairing options to off, `scan_seconds` to 5 and `remote_control` to on. Save and start. The log should show **Idle**.
-3. Create a Home Assistant script in YAML using [the example](https://github.com/nielsgl/duplo-train-10427-ble2mqtt/blob/codex/ha-bluetooth-probe/examples/styrbar-drive.yaml). Replace every `REMOTE_DEVICE_ID` with the ZHA switch device ID and every `REPOSITORY_duplo_probe` with your installed app slug. Existing light actions or Zigbee bindings can still respond.
-4. Put the train on a clear track on the floor, close the LEGO app, run the script and wake the train. Wait for a green light and `DRIVE ready`. Test the horn first. Use short taps.
+2. Stop the app. Set `train_address` to that bonded address, both pairing options to off, `scan_seconds` to 5 and `remote_control` to on.
+3. Choose one of the following setups. Replace every `REMOTE_DEVICE_ID` in the YAML with your ZHA switch device ID and every `REPOSITORY_duplo_probe` with the installed app slug. Existing lighting actions and Zigbee bindings can still respond.
+   - **Everyday use** — Turn on `auto_connect`, save and start the app. Enable **Start on boot**. Create a Home Assistant automation using [styrbar-auto.yaml](https://github.com/nielsgl/duplo-train-10427-ble2mqtt/blob/codex/ha-bluetooth-probe/examples/styrbar-auto.yaml). The app waits for fresh advertisements from the bonded train. Keep the old timed script idle.
+   - **Timed test** — Leave `auto_connect` off, save and start. Disable the automatic remote automation if installed. Create and run a Home Assistant script using [styrbar-drive.yaml](https://github.com/nielsgl/duplo-train-10427-ble2mqtt/blob/codex/ha-bluetooth-probe/examples/styrbar-drive.yaml). It sends `play` and listens for 15 minutes.
+4. Put the train on a clear track on the floor, close the LEGO app and wake the train. Wait for a green light and `DRIVE ready`. Test the horn first. Use short taps.
 
 | Button | Action |
 | --- | --- |
@@ -16,9 +18,17 @@ This diagnostic app tests the Home Assistant OS host's Bluetooth adapter directl
 | Top (brighter) | Horn |
 | Bottom (dimmer) | Stop, including during a direction change |
 
-The script sends `play` and listens for 15 minutes. The app holds one connection, checks for a battery reply before accepting input and ignores early presses. Each direction runs for up to eight seconds before the app sends stop. Repeating the same direction while moving does not extend the timer. Changing direction sends stop, then waits 1.2 seconds. Pressing bottom cancels that change. A lost connection requires a fresh battery reply and a new press.
+The app holds one connection, checks for a battery reply before accepting input and ignores early presses. Each direction runs for up to eight seconds before the app sends stop. Repeating the same direction while moving does not extend the timer. Changing direction sends stop, then waits 1.2 seconds. Pressing bottom cancels that change. A lost connection requires a fresh battery reply and a new press.
 
-The stop timer runs on the NAS. A lost link can prevent delivery. Keep the train within reach and use its physical power button if necessary. To finish early, stop the train before cancelling the script and stopping the app. Cancelling just the script removes its listeners but can leave the app connected until its own 15-minute timeout. To return to diagnostics, disable `remote_control` and restart the app.
+The stop timer runs on the NAS. A lost link can prevent delivery. Keep the train within reach and use its physical power button if necessary. To return to diagnostics, stop the train, disable the automation, stop the app, turn off both `auto_connect` and `remote_control` and restart it.
+
+### Automatic idle shutdown
+
+In automatic mode the app waits for the train between uses. Only a fresh signal from the named, paired and bonded address can start a connection. Turning the train off ends the link. Turning it on again starts a fresh check, without replaying commands.
+
+The `idle_minutes` setting defaults to 15 and accepts 1–60. Remote commands, the motor stopping and motion measured on the 10427 speedometer (port 0x33) reset this timer. Repeated stationary readings do not reset it. At expiry the app requests a final speed sample and allows two seconds for a response. If the last reported speed is nonzero it defers shutdown. If the hub has never reported speed, it uses remote inactivity and the controller's stopped state.
+
+The app requests [LEGO Hub Switch Off](https://lego.github.io/lego-ble-wireless-protocol-docs/3-GATT.html#hub-actions) only while idle. Check logs for a hub acknowledgement or a link closure. A lost connection alone cannot prove power-off. If the request goes unanswered the app disconnects and waits for two scan windows with no train signal before reconnecting. In this case leave the train off for at least three scan windows before waking it again. Stop the app first if you want to use another Bluetooth controller.
 
 ## First test
 
