@@ -1,0 +1,76 @@
+alias: DUPLO • Drive with bedroom remote
+description: >-
+  Start the app in remote control mode first. Run this script for 15 minutes.
+  Wait for green, then tap right for forward, left for backward, top for horn,
+  bottom for stop. Each run of the motor lasts up to eight seconds.
+mode: single
+sequence:
+  - action: hassio.app_stdin
+    data:
+      app: REPOSITORY_duplo_probe
+      input:
+        command: play
+  - variables:
+      expires: "{{ as_timestamp(now()) + 900 }}"
+  - parallel:
+      - alias: Direction and horn
+        repeat:
+          while: "{{ as_timestamp(now()) < expires | float }}"
+          sequence:
+            - wait_for_trigger:
+                - trigger: device
+                  domain: zha
+                  device_id: REMOTE_DEVICE_ID
+                  type: remote_button_short_press
+                  subtype: right
+                  id: forward
+                - trigger: device
+                  domain: zha
+                  device_id: REMOTE_DEVICE_ID
+                  type: remote_button_short_press
+                  subtype: left
+                  id: backward
+                - trigger: device
+                  domain: zha
+                  device_id: REMOTE_DEVICE_ID
+                  type: remote_button_short_press
+                  subtype: turn_on
+                  id: horn
+              timeout: "{{ [1, (expires | float - as_timestamp(now())) | round(0, 'ceil') | int] | max }}"
+              continue_on_timeout: true
+            - if: "{{ wait.trigger is not none and as_timestamp(now()) < expires | float }}"
+              then:
+                - action: hassio.app_stdin
+                  data:
+                    app: REPOSITORY_duplo_probe
+                    input:
+                      command: "{{ wait.trigger.id }}"
+      - alias: Independent stop button
+        repeat:
+          while: "{{ as_timestamp(now()) < expires | float }}"
+          sequence:
+            - wait_for_trigger:
+                - trigger: device
+                  domain: zha
+                  device_id: REMOTE_DEVICE_ID
+                  type: remote_button_short_press
+                  subtype: turn_off
+                - trigger: device
+                  domain: zha
+                  device_id: REMOTE_DEVICE_ID
+                  type: remote_button_long_press
+                  subtype: dim_down
+              timeout: "{{ [1, (expires | float - as_timestamp(now())) | round(0, 'ceil') | int] | max }}"
+              continue_on_timeout: true
+            - if: "{{ wait.trigger is not none }}"
+              then:
+                - action: hassio.app_stdin
+                  data:
+                    app: REPOSITORY_duplo_probe
+                    input:
+                      command: stop
+  - action: hassio.app_stdin
+    data:
+      app: REPOSITORY_duplo_probe
+      input:
+        command: end

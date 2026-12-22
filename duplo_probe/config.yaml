@@ -1,0 +1,31 @@
+name: DUPLO Bluetooth Probe
+slug: duplo_probe
+version: "0.3.0"
+description: Test Bluetooth or drive a bonded DUPLO Train with automatic connection and idle shutdown.
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: manual
+timeout: 120
+init: true
+host_dbus: true
+stdin: true
+options:
+  adapter: hci0
+  train_address: ""
+  scan_seconds: 15
+  pair: false
+  allow_nearby_pairing: false
+  remote_control: false
+  auto_connect: false
+  idle_minutes: 15
+schema:
+  adapter: "match(^hci[0-9]+$)"
+  train_address: "str?"
+  scan_seconds: "int(3,60)"
+  pair: bool
+  allow_nearby_pairing: "bool?"
+  remote_control: "bool?"
+  auto_connect: "bool?"
+  idle_minutes: "int(1,60)?"

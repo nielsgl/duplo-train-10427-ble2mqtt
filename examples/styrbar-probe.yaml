@@ -1,0 +1,34 @@
+blueprint:
+  name: DUPLO probe • One STYRBAR light test
+  description: >
+    Run this script once, then tap the selected IKEA remote's right arrow
+    within two minutes. Existing ZHA automations still receive the press.
+  domain: script
+  input:
+    remote:
+      name: STYRBAR
+      selector:
+        device:
+          filter:
+            - integration: zha
+              model: Remote Control N2
+    probe_app:
+      name: Installed DUPLO Bluetooth Probe app slug
+      description: Include the repository prefix, as shown in the app page URL.
+      selector:
+        text: {}
+mode: single
+sequence:
+  - wait_for_trigger:
+      - trigger: device
+        domain: zha
+        device_id: !input remote
+        type: remote_button_short_press
+        subtype: right
+    timeout: "00:02:00"
+    continue_on_timeout: false
+  - action: hassio.app_stdin
+    data:
+      app: !input probe_app
+      input:
+        command: green

@@ -1,0 +1,46 @@
+alias: DUPLO • Automatic train remote
+description: >-
+  Use the bedroom STYRBAR when the bonded train lights up green. Right drives
+  forward, left backward, top sounds the horn, bottom stops. No timed script needed.
+triggers:
+  - trigger: device
+    domain: zha
+    device_id: REMOTE_DEVICE_ID
+    type: remote_button_short_press
+    subtype: right
+    id: forward
+  - trigger: device
+    domain: zha
+    device_id: REMOTE_DEVICE_ID
+    type: remote_button_short_press
+    subtype: left
+    id: backward
+  - trigger: device
+    domain: zha
+    device_id: REMOTE_DEVICE_ID
+    type: remote_button_short_press
+    subtype: turn_on
+    id: horn
+  - trigger: device
+    domain: zha
+    device_id: REMOTE_DEVICE_ID
+    type: remote_button_short_press
+    subtype: turn_off
+    id: stop
+  - trigger: device
+    domain: zha
+    device_id: REMOTE_DEVICE_ID
+    type: remote_button_long_press
+    subtype: dim_down
+    id: stop
+conditions:
+  - condition: template
+    value_template: "{{ trigger is defined and trigger.id in ['forward', 'backward', 'horn', 'stop'] }}"
+actions:
+  - action: hassio.app_stdin
+    data:
+      app: REPOSITORY_duplo_probe
+      input:
+        command: "{{ trigger.id }}"
+mode: parallel
+max: 10

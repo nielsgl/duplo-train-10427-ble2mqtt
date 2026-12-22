@@ -7,6 +7,26 @@ BLE-to-MQTT bridge for LEGO DUPLO 10427 train. Enables Home Assistant integratio
 
 > This is my first venture into Rust. It was also an experiment to see how a coding agent like Claude Code works in practice.
 
+## Home Assistant OS Bluetooth proof of concept
+
+Add this fork to the Home Assistant app store as a custom repository, then install **DUPLO Bluetooth Probe**. While testing the development branch, use the full URL including the branch suffix.
+
+```text
+https://github.com/nielsgl/duplo-train-10427-ble2mqtt#codex/ha-bluetooth-probe
+```
+
+The Supervisor builds the app on amd64 or aarch64. The app requests host D-Bus access and tests a real train battery reply without driving in its default mode. The [STYRBAR automation](examples/styrbar-auto.yaml) controls a bonded train directly over Bluetooth, with automatic reconnection and idle shutdown. A [timed script](examples/styrbar-drive.yaml) is also available for testing. These modes work without MQTT. The dashboard below requires the separate MQTT bridge. See the [app guide](duplo_probe/DOCS.md) and [optional STYRBAR test](examples/styrbar-probe.yaml). The standalone MQTT bridge below is unchanged.
+
+To test the packaged probe without a train, run these commands from the repository root with Docker running.
+
+```sh
+docker build -t duplo-probe:offline duplo_probe
+docker build -t duplo-bluez:test tests/bluez
+docker run --rm --network none duplo-bluez:test
+```
+
+The test container runs the Linux binary against a simulated BlueZ service on a private D-Bus. It checks discovery, pairing, notification errors, battery replies, LED and horn frames, direction changes, stop and reconnect behavior. Real Bluetooth range, host pairing support and the visible light still require a physical test.
+
 ## About
 
 This service runs on a Raspberry Pi 4 and bridges the LEGO DUPLO train's Bluetooth LE interface to MQTT. Combined with Home Assistant, this lets you control the train with Zigbee buttons, switches, or any other Home Assistant events.
